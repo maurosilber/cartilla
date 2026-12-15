@@ -71,4 +71,9 @@ jobs:
             echo "No pull request to merge."
             exit 0
           fi
-          gh pr merge "$BRANCH" --auto --squash
+          merge_state=$(gh pr view "$BRANCH" --json mergeStateStatus --jq .mergeStateStatus)
+          if [ "$merge_state" = "CLEAN" ]; then
+            gh pr merge "$BRANCH" --squash
+          else
+            gh pr merge "$BRANCH" --auto --squash
+          fi
