@@ -1,7 +1,7 @@
 name: Update the cartillas
 
 # Downloads the provider directories daily and, if they changed,
-# opens (or updates) a pull request with the new CSVs.
+# opens (or updates) a pull request with the new CSVs, merges it and deploys the site.
 
 on:
   schedule:
@@ -19,6 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
+      actions: write # to start the deploy
       contents: write
       pull-requests: write
     env:
@@ -39,7 +40,8 @@ jobs:
       - id: fetch-unionpersonal
         continue-on-error: true
         run: pixi run -e ci fetch-unionpersonal
-      - name: Open a pull request if the cartillas changed
+      - id: pull-request
+        name: Open a pull request if the cartillas changed
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -59,6 +61,7 @@ jobs:
             gh pr create --head "$BRANCH" --title "Update the cartillas" \
               --body "Downloaded by the scheduled \`update-data\` workflow."
           fi
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Fail if a fetch failed
         if: steps.fetch-dosuba.outcome == 'failure' || steps.fetch-unionpersonal.outcome == 'failure'
         env:
@@ -67,12 +70,25 @@ jobs:
         run: |
           echo "::error::fetch-dosuba: $DOSUBA, fetch-unionpersonal: $UNIONPERSONAL"
           exit 1
-      - name: Enable automerge
+      # Merged directly: --auto needs branch protection rules to wait for, and main has none.
+      # Retried, as GitHub takes a moment to notice the push and check for conflicts.
+      - name: Merge the pull request
+        if: steps.pull-request.outputs.commit != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.pull-request.outputs.commit }}
         run: |
-          if [ "$(gh pr list --head "$BRANCH" --state open --json number --jq length)" = 0 ]; then
-            echo "No pull request to merge."
-            exit 0
-          fi
-          gh pr merge "$BRANCH" --auto --squash
+          for delay in 5 10 20 40 0; do
+            if gh pr merge "$BRANCH" --squash --match-head-commit "$COMMIT"; then
+              exit 0
+            fi
+            sleep "$delay"
+          done
+          echo "::error::Could not merge the pull request."
+          exit 1
+      # A merge made with GITHUB_TOKEN doesn't trigger the workflows that run on push.
+      - name: Deploy the merged cartillas
+        if: steps.pull-request.outputs.commit != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run deploy.yml --ref main
